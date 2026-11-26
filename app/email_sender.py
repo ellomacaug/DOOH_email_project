@@ -169,6 +169,10 @@ def get_contacts_from_excel(filepath, template_text=None, doc=None, add_prefix=T
                     names = [n for n in names if n]
                     if not names:
                         return ""
+                    if add_prefix and len(names) > 1 and all(
+                        name.casefold().startswith("тц ") for name in names
+                    ):
+                        names = [names[0]] + [name[3:] for name in names[1:]]
                     if len(names) == 1:
                         return names[0]
                     if len(names) == 2:
@@ -255,11 +259,72 @@ def send_batch(
     template_text,
     display_name,
 ):
-    """Send a single batch of contacts. Opens SMTP connection, logs in, sends all
-    messages for batch_contacts, then closes the connection.
+    """Send messages and return primary-recipient outcomes plus temporary refusals."""
+    return _send_recipient_attempts(
+        [
+            {
+                "contact": contact,
+                "recipients": list(dict.fromkeys(
+                    [contact.get("email", "")]
+                    + list(set(cc_addresses or []) | set(contact.get("_cc_emails", [])))
+                )),
+                "primary": contact.get("email", ""),
+            }
+            for contact in batch_contacts
+        ],
+        my_address,
+        password,
+        cc_addresses,
+        brand,
+        period,
+        doc,
+        template_text,
+        display_name,
+    )
 
-    Returns number of messages sent (int). Raises exceptions on fatal errors.
-    """
+
+def retry_refused_recipients(
+    retry_items,
+    my_address,
+    password,
+    cc_addresses,
+    brand,
+    period,
+    doc,
+    template_text,
+    display_name,
+):
+    """Retry only the envelope recipients that were temporarily refused."""
+    return _send_recipient_attempts(
+        retry_items,
+        my_address,
+        password,
+        cc_addresses,
+        brand,
+        period,
+        doc,
+        template_text,
+        display_name,
+    )
+
+
+class SMTPBatchError(Exception):
+    def __init__(self, message, partial_result):
+        super().__init__(message)
+        self.partial_result = partial_result
+
+
+def _send_recipient_attempts(
+    attempts,
+    my_address,
+    password,
+    cc_addresses,
+    brand,
+    period,
+    doc,
+    template_text,
+    display_name,
+):
     template = Template(template_text)
     context = ssl.create_default_context()
     cc_addresses = cc_addresses or []
@@ -271,7 +336,7 @@ def send_batch(
     else:
         server_cm = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT)
 
-    sent = 0
+    result = {"accepted_primary": [], "retry": [], "failed_primary": []}
     with server_cm as server:
         server.set_debuglevel(1)
         server.ehlo()
@@ -281,7 +346,9 @@ def send_batch(
 
         server.login(my_address, password)
 
-        for contact in batch_contacts:
+        for attempt in attempts:
+            contact = attempt["contact"]
+            recipients = attempt["recipients"]
             msg = MIMEMultipart()
             mall_name = contact.get("mall", "").replace('"', "")
 
@@ -315,12 +382,56 @@ def send_batch(
             msg["Subject"] = subject
             msg.attach(MIMEText(message, "plain"))
 
-            recipients = [contact.get("email", "")] + all_cc
-            server.send_message(msg, from_addr=my_address, to_addrs=recipients)
-            del msg
-            sent += 1
+            try:
+                refused = server.send_message(
+                    msg, from_addr=my_address, to_addrs=recipients
+                )
+            except smtplib.SMTPRecipientsRefused as error:
+                refused = error.recipients
+            except smtplib.SMTPResponseException as error:
+                code = error.smtp_code
+                response = error.smtp_error
+                reason = response.decode("utf-8", errors="replace") if isinstance(response, bytes) else str(response)
+                for recipient in recipients:
+                    retry_item = {
+                        "contact": contact,
+                        "recipients": [recipient],
+                        "primary": attempt.get("primary") if recipient == attempt.get("primary") else None,
+                        "reason": f"SMTP {code}: {reason}",
+                    }
+                    if 400 <= code < 500:
+                        result["retry"].append(retry_item)
+                    elif recipient == attempt.get("primary"):
+                        result["failed_primary"].append(
+                            {"email": recipient, "reason": retry_item["reason"]}
+                        )
+                continue
+            except Exception as error:
+                raise SMTPBatchError(str(error), result) from error
 
-    return sent
+            for recipient in recipients:
+                refusal = refused.get(recipient)
+                if refusal is None:
+                    if recipient == attempt.get("primary"):
+                        result["accepted_primary"].append(recipient)
+                    continue
+                code, response = refusal
+                reason = response.decode("utf-8", errors="replace") if isinstance(response, bytes) else str(response)
+                retry_item = {
+                    "contact": contact,
+                    "recipients": [recipient],
+                    "primary": attempt.get("primary") if recipient == attempt.get("primary") else None,
+                    "reason": f"SMTP {code}: {reason}",
+                }
+                if 400 <= code < 500:
+                    result["retry"].append(retry_item)
+                elif recipient == attempt.get("primary"):
+                    result["failed_primary"].append(
+                        {"email": recipient, "reason": f"SMTP {code}: {reason}"}
+                    )
+            del msg
+
+    return result
 
 
 def split_emails(email_str):

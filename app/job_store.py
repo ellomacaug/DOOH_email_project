@@ -55,10 +55,19 @@ def initialize_database():
                 batch INTEGER NOT NULL DEFAULT 0,
                 total INTEGER,
                 error TEXT,
+                failed_recipients TEXT NOT NULL DEFAULT '[]',
                 created_at REAL NOT NULL DEFAULT (unixepoch()),
                 updated_at REAL NOT NULL DEFAULT (unixepoch())
             )"""
         )
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(email_jobs)").fetchall()
+        }
+        if "failed_recipients" not in columns:
+            connection.execute(
+                "ALTER TABLE email_jobs ADD COLUMN failed_recipients TEXT NOT NULL DEFAULT '[]'"
+            )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS email_jobs_state_created ON email_jobs(state, created_at)"
         )
@@ -77,12 +86,13 @@ def get_job(job_id):
     initialize_database()
     with _connection() as connection:
         row = connection.execute(
-            "SELECT id, state, message, sent, batch, total, error FROM email_jobs WHERE id = ?",
+            "SELECT id, state, message, sent, batch, total, error, failed_recipients FROM email_jobs WHERE id = ?",
             (job_id,),
         ).fetchone()
     if row is None:
         return None
     job = dict(row)
+    job["failed_recipients"] = json.loads(job["failed_recipients"])
     job["done"] = job["state"] in {"completed", "error"}
     return job
 
@@ -121,16 +131,38 @@ def update_job(job_id, *, message, sent=None, batch=None, total=None):
         )
 
 
-def finish_job(job_id, *, state, message, error=None, sent=None, batch=None, total=None):
+def finish_job(
+    job_id,
+    *,
+    state,
+    message,
+    error=None,
+    sent=None,
+    batch=None,
+    total=None,
+    failed_recipients=None,
+):
     if state not in {"completed", "error"}:
         raise ValueError("Terminal state must be completed or error")
     with _connection() as connection:
         connection.execute(
             """UPDATE email_jobs SET state = ?, message = ?, error = ?,
                 sent = COALESCE(?, sent), batch = COALESCE(?, batch),
-                total = COALESCE(?, total), data = '{}', updated_at = unixepoch()
+                total = COALESCE(?, total), data = '{}',
+                failed_recipients = COALESCE(?, failed_recipients), updated_at = unixepoch()
                 WHERE id = ?""",
-            (state, message, error, sent, batch, total, job_id),
+            (
+                state,
+                message,
+                error,
+                sent,
+                batch,
+                total,
+                json.dumps(failed_recipients, ensure_ascii=False)
+                if failed_recipients is not None
+                else None,
+                job_id,
+            ),
         )
 
 
