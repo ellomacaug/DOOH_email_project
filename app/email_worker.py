@@ -1,5 +1,7 @@
 import math
 import os
+import smtplib
+import socket
 import time
 
 from dotenv import load_dotenv
@@ -23,6 +25,34 @@ from app.job_store import (
 
 MAX_TEMPORARY_RETRIES = 3
 TEMPORARY_RETRY_DELAY_SECONDS = 10
+
+
+def describe_job_error(error):
+    cause = error.__cause__ if isinstance(error, SMTPBatchError) else error
+
+    if isinstance(cause, smtplib.SMTPAuthenticationError):
+        return (
+            "Ошибка входа на SMTP-сервер почты: яндекс отклонил авторизацию. "
+            "Проверьте адрес отправителя и пароль приложения, а также разрешён ли SMTP-доступ."
+        )
+    if isinstance(cause, ValueError):
+        return f"Не удалось подготовить данные писем: {cause}"
+    if isinstance(
+        cause,
+        (
+            smtplib.SMTPNotSupportedError,
+            smtplib.SMTPConnectError,
+            smtplib.SMTPServerDisconnected,
+            smtplib.SMTPResponseException,
+            socket.gaierror,
+            TimeoutError,
+            socket.timeout,
+            ConnectionRefusedError,
+            OSError,
+        ),
+    ):
+        return f"Яндекс не отвечает, попробуйте проверить вашу сеть и впн и повторите отправку. Ошибка: {cause}"
+    return f"Непредвиденная ошибка при обработке задачи: {cause}"
 
 
 def process_job(job_id, data):
@@ -137,6 +167,21 @@ def process_job(job_id, data):
                 for item in partial_result["failed_primary"]
             )
         primary_recipients = {contact["email"] for contact in contacts}
+        error_message = describe_job_error(error)
+        if not contacts:
+            message = f"❌ Файл контактов не удалось обработать, письма не отправлялись. Проверьте файл, ошибка: {error_message}"
+            finish_job(
+                job_id,
+                state="error",
+                message=message,
+                error=error_message,
+                sent=0,
+                batch=batch_number,
+                total=total_batches,
+                failed_recipients=[],
+            )
+            return
+
         for address in primary_recipients - accepted_primary:
             failed_primary.setdefault(
                 address,
@@ -150,14 +195,14 @@ def process_job(job_id, data):
         unknown_word = pluralize(unknown_count, ("адресат", "адресата", "адресатов"))
         message = (
             f"❌ Задача прервалась и статус не подтверждён для {unknown_count} {unknown_word}: "
-            + ", ".join(item["email"] for item in failed_list)+ "Проверьте вручную!"
-            + f" Ошибка: {error}. SMTP принял {len(accepted_primary)} адресов; "
+            + ", ".join(item["email"] for item in failed_list)+ " Проверьте вручную!"
+            + f" Ошибка: {error_message}. SMTP принял {len(accepted_primary)} адресов; "
         )
         finish_job(
             job_id,
             state="error",
             message=message,
-            error=str(error),
+            error=error_message,
             sent=len(accepted_primary),
             batch=batch_number,
             total=total_batches,
