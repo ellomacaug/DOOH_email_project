@@ -4,6 +4,7 @@ import os
 import re
 import smtplib
 import ssl
+from contextlib import contextmanager
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
@@ -133,9 +134,7 @@ def get_contacts_from_excel(filepath, template_text=None, doc=None, add_prefix=T
 
     df = pd.DataFrame(contacts)
 
-    # Combine rows for the same recipient (email) so batching won't split parts
-    # of a single recipient across different batches. We always group by email
-    # and aggregate mall/rim information when present.
+    # Combine rows for the same recipient (email) so batching won't split parts of a single recipient across different batches. We always group by email and aggregate mall/rim information when present.
     if "email" in df.columns and not df.empty:
         combined_contacts = []
         for email, email_df in df.groupby("email", as_index=False):
@@ -230,64 +229,24 @@ def read_template(template_path):
         return Template(file.read())
 
 
-def send_batch(
-    my_address,
-    password,
-    batch_contacts,
-    cc_addresses,
-    brand,
-    period,
-    doc,
-    template_text,
-    display_name,
-):
-    """Send messages and return primary-recipient outcomes plus temporary refusals."""
-    return _send_recipient_attempts(
-        [
-            {
-                "contact": contact,
-                "recipients": list(dict.fromkeys(
-                    [contact.get("email", "")]
-                    + list(set(cc_addresses or []) | set(contact.get("_cc_emails", [])))
-                )),
-                "primary": contact.get("email", ""),
-            }
-            for contact in batch_contacts
-        ],
-        my_address,
-        password,
-        cc_addresses,
-        brand,
-        period,
-        doc,
-        template_text,
-        display_name,
-    )
+@contextmanager
+def smtp_connection(my_address, password):
+    context = ssl.create_default_context()
+    if SMTP_PROTOCOL == "SSL":
+        server_cm = smtplib.SMTP_SSL(
+            SMTP_HOST, SMTP_PORT, context=context, timeout=SMTP_TIMEOUT
+        )
+    else:
+        server_cm = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT)
 
-
-def retry_refused_recipients(
-    retry_items,
-    my_address,
-    password,
-    cc_addresses,
-    brand,
-    period,
-    doc,
-    template_text,
-    display_name,
-):
-    """Retry only the envelope recipients that were temporarily refused."""
-    return _send_recipient_attempts(
-        retry_items,
-        my_address,
-        password,
-        cc_addresses,
-        brand,
-        period,
-        doc,
-        template_text,
-        display_name,
-    )
+    with server_cm as server:
+        server.set_debuglevel(1)
+        server.ehlo()
+        if SMTP_PROTOCOL == "STARTTLS":
+            server.starttls(context=context)
+            server.ehlo()
+        server.login(my_address, password)
+        yield server
 
 
 class SMTPBatchError(Exception):
@@ -296,123 +255,100 @@ class SMTPBatchError(Exception):
         self.partial_result = partial_result
 
 
-def _send_recipient_attempts(
-    attempts,
+def send_email(
+    server,
+    contact,
     my_address,
-    password,
     cc_addresses,
     brand,
     period,
     doc,
     template_text,
     display_name,
+    recipients=None,
+    primary=None,
 ):
     template = Template(template_text)
-    context = ssl.create_default_context()
     cc_addresses = cc_addresses or []
-
-    if SMTP_PROTOCOL == "SSL":
-        server_cm = smtplib.SMTP_SSL(
-            SMTP_HOST, SMTP_PORT, context=context, timeout=SMTP_TIMEOUT
-        )
-    else:
-        server_cm = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT)
-
     result = {"accepted_primary": [], "retry": [], "failed_primary": []}
-    with server_cm as server:
-        server.set_debuglevel(1)
-        server.ehlo()
-        if SMTP_PROTOCOL == "STARTTLS":
-            server.starttls(context=context)
-            server.ehlo()
+    primary = primary if primary is not None else contact.get("email", "")
+    if recipients is None:
+        recipients = list(dict.fromkeys(
+            [contact.get("email", "")]
+            + list(set(cc_addresses) | set(contact.get("_cc_emails", [])))
+        ))
 
-        server.login(my_address, password)
+    mall_name = contact.get("mall", "").replace('"', "")
+    message = template.safe_substitute(
+        NAME=contact.get("name", ""),
+        BRAND=brand,
+        PERIOD=period,
+        MALL=mall_name,
+        RIM=contact.get("rim", ""),
+        LINK=contact.get("link", ""),
+        MIN=contact.get("min", ""),
+        SEC=contact.get("sec", ""),
+        DOC=doc or "",
+    )
+    all_cc = list(set(cc_addresses + contact.get("_cc_emails", [])))
+    msg = MIMEMultipart()
+    msg["From"] = formataddr((display_name, my_address))
+    msg["To"] = contact.get("email", "")
+    if all_cc:
+        msg["Cc"] = ", ".join(all_cc)
+    mall_count = int(contact.get("mall_count", 1) or 1)
+    if mall_count > 1:
+        subject = f"{mall_name} // {brand} // {period}"
+    else:
+        subject = f"{mall_name} (г. {contact.get('city', '')}) // {brand} // {period}"
+    msg["Subject"] = subject
+    msg.attach(MIMEText(message, "plain"))
 
-        for attempt in attempts:
-            contact = attempt["contact"]
-            recipients = attempt["recipients"]
-            msg = MIMEMultipart()
-            mall_name = contact.get("mall", "").replace('"', "")
+    try:
+        refused = server.send_message(msg, from_addr=my_address, to_addrs=recipients)
+    except smtplib.SMTPRecipientsRefused as error:
+        refused = error.recipients
+    except smtplib.SMTPResponseException as error:
+        code = error.smtp_code
+        response = error.smtp_error
+        reason = response.decode("utf-8", errors="replace") if isinstance(response, bytes) else str(response)
+        for recipient in recipients:
+            retry_item = {
+                "contact": contact,
+                "recipients": [recipient],
+                "primary": primary if recipient == primary else None,
+                "reason": f"SMTP {code}: {reason}",
+            }
+            if 400 <= code < 500:
+                result["retry"].append(retry_item)
+            elif recipient == primary:
+                result["failed_primary"].append(
+                    {"email": recipient, "reason": retry_item["reason"]}
+                )
+        return result
+    except Exception as error:
+        raise SMTPBatchError(str(error), result) from error
 
-            message = template.safe_substitute(
-                NAME=contact.get("name", ""),
-                BRAND=brand,
-                PERIOD=period,
-                MALL=mall_name,
-                RIM=contact.get("rim", ""),
-                LINK=contact.get("link", ""),
-                MIN=contact.get("min", ""),
-                SEC=contact.get("sec", ""),
-                DOC=doc or "",
+    for recipient in recipients:
+        refusal = refused.get(recipient)
+        if refusal is None:
+            if recipient == primary:
+                result["accepted_primary"].append(recipient)
+            continue
+        code, response = refusal
+        reason = response.decode("utf-8", errors="replace") if isinstance(response, bytes) else str(response)
+        retry_item = {
+            "contact": contact,
+            "recipients": [recipient],
+            "primary": primary if recipient == primary else None,
+            "reason": f"SMTP {code}: {reason}",
+        }
+        if 400 <= code < 500:
+            result["retry"].append(retry_item)
+        elif recipient == primary:
+            result["failed_primary"].append(
+                {"email": recipient, "reason": retry_item["reason"]}
             )
-
-            contact_cc = contact.get("_cc_emails", [])
-            all_cc = list(set(cc_addresses + contact_cc))
-
-            msg["From"] = formataddr((display_name, my_address))
-            msg["To"] = contact.get("email", "")
-            if all_cc:
-                msg["Cc"] = ", ".join(all_cc)
-            # If multiple malls are combined for this contact, omit the city in subject
-            mall_count = int(contact.get("mall_count", 1) or 1)
-            if mall_count > 1:
-                subject = f"{mall_name} // {brand} // {period}"
-            else:
-                subject = (
-                    f"{mall_name} (г. {contact.get('city', '')}) // {brand} // {period}"
-                )
-            msg["Subject"] = subject
-            msg.attach(MIMEText(message, "plain"))
-
-            try:
-                refused = server.send_message(
-                    msg, from_addr=my_address, to_addrs=recipients
-                )
-            except smtplib.SMTPRecipientsRefused as error:
-                refused = error.recipients
-            except smtplib.SMTPResponseException as error:
-                code = error.smtp_code
-                response = error.smtp_error
-                reason = response.decode("utf-8", errors="replace") if isinstance(response, bytes) else str(response)
-                for recipient in recipients:
-                    retry_item = {
-                        "contact": contact,
-                        "recipients": [recipient],
-                        "primary": attempt.get("primary") if recipient == attempt.get("primary") else None,
-                        "reason": f"SMTP {code}: {reason}",
-                    }
-                    if 400 <= code < 500:
-                        result["retry"].append(retry_item)
-                    elif recipient == attempt.get("primary"):
-                        result["failed_primary"].append(
-                            {"email": recipient, "reason": retry_item["reason"]}
-                        )
-                continue
-            except Exception as error:
-                raise SMTPBatchError(str(error), result) from error
-
-            for recipient in recipients:
-                refusal = refused.get(recipient)
-                if refusal is None:
-                    if recipient == attempt.get("primary"):
-                        result["accepted_primary"].append(recipient)
-                    continue
-                code, response = refusal
-                reason = response.decode("utf-8", errors="replace") if isinstance(response, bytes) else str(response)
-                retry_item = {
-                    "contact": contact,
-                    "recipients": [recipient],
-                    "primary": attempt.get("primary") if recipient == attempt.get("primary") else None,
-                    "reason": f"SMTP {code}: {reason}",
-                }
-                if 400 <= code < 500:
-                    result["retry"].append(retry_item)
-                elif recipient == attempt.get("primary"):
-                    result["failed_primary"].append(
-                        {"email": recipient, "reason": f"SMTP {code}: {reason}"}
-                    )
-            del msg
-
     return result
 
 

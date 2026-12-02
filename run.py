@@ -14,10 +14,9 @@ from app.email_sender import (
     format_rim_entry,
     get_contacts_from_excel,
     normalize_mall_column,
-    normalize_rim_type,
-    pluralize,
-    send_batch,
+    normalize_rim_type
 )
+from app.email_worker import describe_job_error
 from app.job_store import create_job, get_job, seal_secret
 
 app = Flask(__name__, template_folder="app/templates", static_folder="app/static")
@@ -221,8 +220,24 @@ def send():
     except Exception:
         pause_seconds = 90
 
+    contacts = []
+    contacts_error = None
+    try:
+        contacts = get_contacts_from_excel(
+            file_path,
+            template_text=template_text,
+            doc=doc,
+            add_prefix=add_prefix,
+        )
+    except Exception as error:
+        contacts_error = describe_job_error(error)
+    finally:
+        try:
+            os.remove(file_path)
+        except FileNotFoundError:
+            pass
+
     job_data = {
-        "file_path": file_path,
         "display_name": display_name,
         "my_address": my_address,
         "password": seal_secret(password),
@@ -234,12 +249,11 @@ def send():
         "add_prefix": add_prefix,
         "batch_size": batch_size,
         "pause_seconds": pause_seconds,
+        "contacts_error": contacts_error,
     }
     try:
-        create_job(job_id, job_data)
+        create_job(job_id, job_data, contacts)
     except Exception:
-        if os.path.exists(file_path):
-            os.remove(file_path)
         app.logger.exception("Unable to enqueue email job")
         return render_template("status.html", status="❌ Не удалось создать задачу."), 500
 
