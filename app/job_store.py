@@ -1,3 +1,4 @@
+# app/job_store.py
 import base64
 import hashlib
 import json
@@ -71,14 +72,116 @@ def initialize_database():
         connection.execute(
             "CREATE INDEX IF NOT EXISTS email_jobs_state_created ON email_jobs(state, created_at)"
         )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS email_job_recipients (
+                job_id TEXT NOT NULL,
+                recipient_index INTEGER NOT NULL,
+                email TEXT NOT NULL,
+                contact TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                PRIMARY KEY (job_id, recipient_index),
+                FOREIGN KEY (job_id) REFERENCES email_jobs(id) ON DELETE CASCADE
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS email_job_recipients_status ON email_job_recipients(job_id, status)"
+        )
 
 
-def create_job(job_id, data):
+def create_job(job_id, data, contacts):
     initialize_database()
     with _connection() as connection:
         connection.execute(
             "INSERT INTO email_jobs (id, state, message, data) VALUES (?, 'created', ?, ?)",
             (job_id, "Письма созданы, отправка находится в очереди, подождите.", json.dumps(data, ensure_ascii=False)),
+        )
+        connection.executemany(
+            "INSERT INTO email_job_recipients (job_id, recipient_index, email, contact) VALUES (?, ?, ?, ?)",
+            [
+                (job_id, index, contact.get("email", ""), json.dumps(contact, ensure_ascii=False))
+                for index, contact in enumerate(contacts)
+            ],
+        )
+
+
+def get_job_recipients(job_id):
+    initialize_database()
+    with _connection() as connection:
+        rows = connection.execute(
+            "SELECT contact FROM email_job_recipients WHERE job_id = ? ORDER BY recipient_index",
+            (job_id,),
+        ).fetchall()
+    return [json.loads(row["contact"]) for row in rows]
+
+
+def get_job_recipient_statuses(job_id):
+    initialize_database()
+    with _connection() as connection:
+        rows = connection.execute(
+            "SELECT email, status, attempts, last_error FROM email_job_recipients WHERE job_id = ? ORDER BY recipient_index",
+            (job_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_job_report_snapshot(job_id):
+    initialize_database()
+    with _connection() as connection:
+        job = connection.execute(
+            "SELECT created_at FROM email_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        recipients = connection.execute(
+            "SELECT email, status, attempts, last_error FROM email_job_recipients WHERE job_id = ? ORDER BY recipient_index",
+            (job_id,),
+        ).fetchall()
+    if job is None:
+        return None
+    return {
+        "created_at": job["created_at"],
+        "recipients": [dict(recipient) for recipient in recipients],
+    }
+
+
+def mark_recipients_sending(job_id, emails):
+    with _connection() as connection:
+        connection.executemany(
+            "UPDATE email_job_recipients SET status = 'sending', attempts = attempts + 1, last_error = NULL WHERE job_id = ? AND email = ?",
+            [(job_id, email) for email in set(emails) if email],
+        )
+        connection.execute(
+            "UPDATE email_jobs SET updated_at = unixepoch() WHERE id = ? AND state = 'processing'",
+            (job_id,),
+        )
+
+
+def update_recipient_statuses(job_id, *, sent=(), failed=(), retrying=(), unknown=()):
+    updates = []
+    for status, items in (
+        ("sent", sent),
+        ("failed", failed),
+        ("retrying", retrying),
+        ("unknown", unknown),
+    ):
+        for item in items:
+            if isinstance(item, dict):
+                email = item.get("email")
+                reason = item.get("reason")
+            else:
+                email = item
+                reason = None
+            if email:
+                updates.append((status, reason, job_id, email))
+    with _connection() as connection:
+        connection.executemany(
+            "UPDATE email_job_recipients SET status = ?, last_error = ? WHERE job_id = ? AND email = ?",
+            updates,
+        )
+        connection.execute(
+            "UPDATE email_jobs SET updated_at = unixepoch() WHERE id = ? AND state = 'processing'",
+            (job_id,),
         )
 
 
@@ -164,15 +267,34 @@ def finish_job(
                 job_id,
             ),
         )
+        connection.execute(
+            "DELETE FROM email_job_recipients WHERE job_id = ?",
+            (job_id,),
+        )
 
 
-def mark_interrupted_jobs():
+def get_interrupted_jobs(stale_timeout_seconds):
     initialize_database()
     with _connection() as connection:
-        connection.execute(
-            """UPDATE email_jobs SET state = 'error',
-                message = 'Задача прервана перезапуском фонового обработчика.',
-                error = 'Worker restarted while job was processing', data = '{}',
-                updated_at = unixepoch()
-                WHERE state = 'processing'"""
-        )
+        jobs = connection.execute(
+            "SELECT id, data, created_at, sent, batch, total FROM email_jobs WHERE state = 'processing' AND updated_at <= unixepoch() - ? ORDER BY created_at",
+            (stale_timeout_seconds,),
+        ).fetchall()
+        snapshots = []
+        for job in jobs:
+            recipients = connection.execute(
+                "SELECT email, status, attempts, last_error FROM email_job_recipients WHERE job_id = ? ORDER BY recipient_index",
+                (job["id"],),
+            ).fetchall()
+            snapshots.append(
+                {
+                    "id": job["id"],
+                    "data": json.loads(job["data"]),
+                    "created_at": job["created_at"],
+                    "sent": job["sent"],
+                    "batch": job["batch"],
+                    "total": job["total"],
+                    "recipients": [dict(recipient) for recipient in recipients],
+                }
+            )
+    return snapshots
