@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Переименование счета</title>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=swap&subset=cyrillic" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="doc-name-page">
+    <a class="doc-name-back" href="/">Вернуться в приложение</a>
+    <h1>Переименование счета</h1>
+
+    <main class="doc-name-card">
+        <p>Перетащите PDF-счет сюда или выберите файл. Файл останется на вашем устройстве.</p>
+        <div id="invoice-drop-zone" class="invoice-drop-zone" role="button" tabindex="0" aria-label="Выбрать PDF-счет">
+            <input id="invoice-file" type="file" accept="application/pdf,.pdf" hidden>
+            <strong>Перетащите PDF сюда</strong>
+            <span>или нажмите, чтобы выбрать файл</span>
+        </div>
+        <div id="invoice-status" class="invoice-status" role="status" aria-live="polite"></div>
+
+        <section id="invoice-details" class="invoice-details" hidden>
+            <label for="legal-name">Юридическое лицо в документе</label>
+            <input id="legal-name" type="text" autocomplete="off" placeholder="Например: ООО «Компания»">
+
+            <label for="invoice-period">Период, найденный в документе</label>
+            <input id="invoice-period" type="text" autocomplete="off" placeholder="16.11.2026-30.11.2026">
+
+            <button id="lookup-button" type="button" class="primary-btn">Найти размещения в Фо-Во</button>
+        </section>
+
+        <section id="lookup-status" class="lookup-status" role="status" aria-live="polite"></section>
+        <section id="lookup-results" class="lookup-results" hidden></section>
+
+        <section id="filename-section" class="filename-section" hidden>
+            <label for="filename-input">Имя файла</label>
+            <input id="filename-input" type="text" autocomplete="off">
+            <p class="filename-extension">Расширение .pdf будет добавлено автоматически.</p>
+            <div class="filename-preview-label">Предпросмотр</div>
+            <div id="filename-preview" class="filename-preview" aria-live="polite"></div>
+            <button id="download-button" type="button" class="primary-btn" disabled>Скачать</button>
+        </section>
+    </main>
+
+    <script type="module" src="/static/doc_name.js"></script>
+</body>
+</html>

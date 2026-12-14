@@ -10,6 +10,8 @@ services:
     restart: unless-stopped
     environment:
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      LEGAL_ENTITIES: ${LEGAL_ENTITIES:?Set LEGAL_ENTITIES in .env}
+      PHOVO_LIST: ${PHOVO_LIST:?Set PHOVO_LIST in .env}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
       interval: 30s

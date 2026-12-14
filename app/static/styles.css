@@ -283,3 +283,139 @@ small {
 .template-tab:hover {
   background: #9277c9;
 }
+
+.doc-name-page {
+  max-width: 860px;
+  padding: 0 20px;
+}
+
+.doc-name-login-link {
+  text-align: center;
+  font-size: 14px;
+}
+
+.doc-name-back {
+  display: inline-block;
+  color: #361a6e;
+  margin-bottom: 8px;
+}
+
+.doc-name-card {
+  background: #fff;
+  padding: 32px;
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+}
+
+.invoice-drop-zone {
+  display: flex;
+  min-height: 150px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  border: 2px dashed #8a75b5;
+  border-radius: 12px;
+  background: #faf8ff;
+  cursor: pointer;
+  text-align: center;
+}
+
+.invoice-drop-zone.dragging {
+  border-color: #361a6e;
+  background: #f0eafa;
+}
+
+.invoice-status,
+.lookup-status,
+.lookup-message,
+.mall-choice-hint,
+.mall-choice-empty,
+.phovo-row-details,
+.filename-extension {
+  color: #666;
+  font-size: 14px;
+}
+
+.invoice-status,
+.lookup-status {
+  margin: 12px 0;
+}
+
+.doc-name-card input[type="text"],
+.mall-choice-select {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+}
+
+.doc-name-card label {
+  margin-top: 16px;
+}
+
+.doc-name-card .primary-btn {
+  margin-top: 16px;
+  font-size: 16px;
+}
+
+.lookup-results {
+  margin-top: 20px;
+}
+
+.mall-choice {
+  margin: 12px 0;
+  padding: 16px;
+  border: 1px solid #dfe6e9;
+  border-radius: 10px;
+}
+
+.mall-choice-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 !important;
+}
+
+.mall-choice-heading input {
+  width: auto;
+  margin: 0;
+}
+
+.mall-choice-hint,
+.phovo-row-details {
+  margin: 8px 0;
+}
+
+.phovo-row-details {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.selection-message {
+  color: #a33;
+  font-size: 14px;
+}
+
+.filename-section {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid #dfe6e9;
+}
+
+.filename-extension,
+.filename-preview-label {
+  margin: 6px 0;
+}
+
+.filename-preview {
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f4f1fa;
+}
+
+@media (max-width: 600px) {
+  .doc-name-card {
+    padding: 20px;
+  }
+}
