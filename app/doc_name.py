@@ -117,8 +117,7 @@ def _parse_sheet_date(value):
     return None
 
 
-def _legal_entity_rows(doc_name):
-    rows = _fetch_sheet_rows("LEGAL_ENTITIES")
+def _match_legal_entity_rows(rows, doc_name):
     if not rows:
         raise ValueError("LEGAL_ENTITIES has no data.")
 
@@ -152,6 +151,10 @@ def _legal_entity_rows(doc_name):
     return matches
 
 
+def _legal_entity_rows(doc_name):
+    return _match_legal_entity_rows(_fetch_sheet_rows("LEGAL_ENTITIES"), doc_name)
+
+
 def resolve_legal_entity_name(doc_name):
     legal_rows = _legal_entity_rows(doc_name)
     return {
@@ -175,8 +178,10 @@ def _expand_pairs(legal_rows):
     return pairs
 
 
-def _phovo_matches(pairs, period_start):
-    rows = _fetch_sheet_rows("PHOVO_LIST")
+def _phovo_matches(pairs, period_start, rows=None):
+    if not pairs:
+        return []
+    rows = rows if rows is not None else _fetch_sheet_rows("PHOVO_LIST")
     if not rows:
         raise ValueError("PHOVO_LIST has no data.")
 
@@ -248,11 +253,60 @@ def _phovo_matches(pairs, period_start):
 def lookup_invoice(doc_name, period_start):
     legal_rows = _legal_entity_rows(doc_name)
     if not legal_rows:
-        return {"legal_entity_found": False, "legal_rows": [], "pairs": []}
+        return {
+            "legal_entity_found": False,
+            "matched_name": "",
+            "legal_rows": [],
+            "pairs": [],
+        }
 
     pairs = _expand_pairs(legal_rows)
     return {
         "legal_entity_found": True,
+        "matched_name": legal_rows[0]["matched_alias"],
         "legal_rows": legal_rows,
         "pairs": _phovo_matches(pairs, period_start),
     }
+
+
+def lookup_invoices(documents):
+    legal_sheet_rows = _fetch_sheet_rows("LEGAL_ENTITIES")
+    matched_documents = []
+    all_pairs = []
+    for document in documents:
+        doc_name = document["doc_name"]
+        legal_rows = (
+            _match_legal_entity_rows(legal_sheet_rows, doc_name) if doc_name else []
+        )
+        pairs = _expand_pairs(legal_rows)
+        all_pairs.extend(pairs)
+        matched_documents.append(
+            {
+                "id": document["id"],
+                "legal_entity_found": bool(legal_rows),
+                "matched_name": legal_rows[0]["matched_alias"] if legal_rows else "",
+                "legal_rows": legal_rows,
+                "pairs": pairs,
+                "period_start": document["period_start"],
+            }
+        )
+
+    phovo_rows = _fetch_sheet_rows("PHOVO_LIST") if all_pairs else None
+    results = []
+    for document in matched_documents:
+        results.append(
+            {
+                "id": document["id"],
+                "legal_entity_found": document["legal_entity_found"],
+                "matched_name": document["matched_name"],
+                "legal_rows": document["legal_rows"],
+                "pairs": _phovo_matches(
+                    document["pairs"], document["period_start"], phovo_rows
+                ),
+            }
+        )
+    return {"results": results}
+
+
+def refresh_phovo(pairs, period_start):
+    return {"pairs": _phovo_matches(pairs, period_start)}

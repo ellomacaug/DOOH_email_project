@@ -9,37 +9,32 @@
 </head>
 <body class="doc-name-page">
     <a class="doc-name-back" href="/">Вернуться в приложение</a>
-    <h1>Переименование счета</h1>
+    <h1>Переименование счетов</h1>
 
     <main class="doc-name-card">
-        <p>Перетащите PDF-счет сюда или выберите файл. Файл останется на вашем устройстве.</p>
-        <div id="invoice-drop-zone" class="invoice-drop-zone" role="button" tabindex="0" aria-label="Выбрать PDF-счет">
-            <input id="invoice-file" type="file" accept="application/pdf,.pdf" hidden>
-            <strong>Перетащите PDF сюда</strong>
-            <span>или нажмите, чтобы выбрать файл</span>
+        <p id="upload-instructions">Перетащите PDF-счета сюда или выберите несколько файлов. PDF остаются на вашем устройстве.</p>
+        <div id="invoice-drop-zone" class="invoice-drop-zone">
+            <input id="invoice-file" type="file" accept="application/pdf,.pdf" multiple hidden>
+            <div id="upload-prompt" class="upload-prompt" role="button" tabindex="0" aria-label="Выбрать PDF-счета">
+                <strong>Перетащите PDF-счета сюда</strong>
+                <span>или нажмите, чтобы выбрать файлы</span>
+            </div>
+            <section id="invoice-carousel" class="invoice-carousel" aria-label="Счета" hidden>
+                <div class="carousel-toolbar">
+                    <button id="add-files-button" type="button">Добавить файлы</button>
+                    <nav id="top-page-navigation" class="invoice-page-navigation" aria-label="Навигация по счетам">
+                        <button id="top-previous-page" type="button" aria-label="Предыдущий счет">←</button>
+                        <div id="top-page-numbers" class="invoice-page-numbers"></div>
+                        <button id="top-next-page" type="button" aria-label="Следующий счет">→</button>
+                    </nav>
+                </div>
+                <div id="invoice-pages" class="invoice-pages"></div>
+            </section>
         </div>
         <div id="invoice-status" class="invoice-status" role="status" aria-live="polite"></div>
-
-        <section id="invoice-details" class="invoice-details" hidden>
-            <label for="legal-name">Юридическое лицо в документе</label>
-            <input id="legal-name" type="text" autocomplete="off" placeholder="Например: ООО «Компания»">
-
-            <label for="invoice-period">Период, найденный в документе</label>
-            <input id="invoice-period" type="text" autocomplete="off" placeholder="16.11.2026-30.11.2026">
-
-            <button id="lookup-button" type="button" class="primary-btn">Найти размещения в Фо-Во</button>
-        </section>
-
-        <section id="lookup-status" class="lookup-status" role="status" aria-live="polite"></section>
-        <section id="lookup-results" class="lookup-results" hidden></section>
-
-        <section id="filename-section" class="filename-section" hidden>
-            <label for="filename-input">Имя файла</label>
-            <input id="filename-input" type="text" autocomplete="off">
-            <p class="filename-extension">Расширение .pdf будет добавлено автоматически.</p>
-            <div class="filename-preview-label">Предпросмотр</div>
-            <div id="filename-preview" class="filename-preview" aria-live="polite"></div>
-            <button id="download-button" type="button" class="primary-btn" disabled>Скачать</button>
+        <section id="batch-downloads" class="batch-downloads" hidden>
+            <p id="batch-download-status" role="status" aria-live="polite"></p>
+            <button id="download-all-button" type="button" class="primary-btn" disabled>Скачать все подтвержденные</button>
         </section>
     </main>
 

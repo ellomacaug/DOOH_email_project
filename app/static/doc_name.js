@@ -26,25 +26,23 @@ const russianMonthNumbers = {
 };
 const dropZone = document.getElementById("invoice-drop-zone");
 const fileInput = document.getElementById("invoice-file");
+const uploadPrompt = document.getElementById("upload-prompt");
+const uploadInstructions = document.getElementById("upload-instructions");
+const carousel = document.getElementById("invoice-carousel");
+const invoicePages = document.getElementById("invoice-pages");
+const addFilesButton = document.getElementById("add-files-button");
+const topPreviousPageButton = document.getElementById("top-previous-page");
+const topNextPageButton = document.getElementById("top-next-page");
+const topPageNumbers = document.getElementById("top-page-numbers");
 const invoiceStatus = document.getElementById("invoice-status");
-const details = document.getElementById("invoice-details");
-const legalNameInput = document.getElementById("legal-name");
-const periodInput = document.getElementById("invoice-period");
-const lookupButton = document.getElementById("lookup-button");
-const lookupStatus = document.getElementById("lookup-status");
-const lookupResults = document.getElementById("lookup-results");
-const filenameSection = document.getElementById("filename-section");
-const filenameInput = document.getElementById("filename-input");
-const filenamePreview = document.getElementById("filename-preview");
-const downloadButton = document.getElementById("download-button");
+const batchDownloads = document.getElementById("batch-downloads");
+const batchDownloadStatus = document.getElementById("batch-download-status");
+const downloadAllButton = document.getElementById("download-all-button");
 
-let invoiceFile = null;
-let lookupData = null;
-let lookupRequestId = 0;
-let manualFilename = false;
-let invoiceSearchText = "";
-let manualLegalNameEdited = false;
-let manualPeriodEdited = false;
+const invoices = [];
+let currentPageIndex = 0;
+let nextInvoiceId = 0;
+let processingFiles = false;
 
 function safeFilename(value) {
   return value
@@ -62,7 +60,7 @@ function safeFilename(value) {
 
 function formatPeriod(value) {
   const monthRangeMatch = value.match(
-    /за\s+период\s+с\s+(\d{1,2})\s+по\s+(\d{1,2})\s+([а-яё]+)\s+(\d{4})(?:\s*г\.?)?/i
+    /(?:за\s+период\s+)?с\s+(\d{1,2})\s+по\s+(\d{1,2})\s+([а-яё]+)\s+(\d{4})(?:\s*г\.?)?/i
   );
   if (monthRangeMatch) {
     const [, startDay, endDay, monthName, year] = monthRangeMatch;
@@ -130,11 +128,11 @@ function normalizeBrandSearchText(value) {
     .trim();
 }
 
-function brandAppearsInInvoice(brand) {
+function brandAppearsInInvoice(invoice, brand) {
   const normalizedBrand = normalizeBrandSearchText(brand);
   return Boolean(
     normalizedBrand &&
-    (` ${invoiceSearchText} `).includes(` ${normalizedBrand} `)
+    (` ${invoice.searchText} `).includes(` ${normalizedBrand} `)
   );
 }
 
@@ -148,11 +146,11 @@ function startDateDistanceDays(choice, startDate) {
   return Math.abs(choiceDate - targetDate) / 86400000;
 }
 
-function autoSelectedChoiceIndex(pair, startDate) {
+function autoSelectedChoiceIndex(invoice, pair, startDate) {
   if (!startDate) return -1;
   const brandMatches = pair.choices
     .map((choice, index) =>
-      brandAppearsInInvoice(choice.brand) ? { choice, index } : null
+      brandAppearsInInvoice(invoice, choice.brand) ? { choice, index } : null
     )
     .filter(Boolean);
   if (brandMatches.length) {
@@ -168,11 +166,11 @@ function autoSelectedChoiceIndex(pair, startDate) {
   return pair.choices.findIndex((choice) => choice.start_date_iso === startDate);
 }
 
-function autoChoiceCompatibility(pair, choiceIndex, startDate) {
+function autoChoiceCompatibility(invoice, pair, choiceIndex, startDate) {
   if (choiceIndex < 0 || !startDate) return Number.POSITIVE_INFINITY;
   const choice = pair.choices[choiceIndex];
   const exactDate = choice.start_date_iso === startDate;
-  if (brandAppearsInInvoice(choice.brand)) return exactDate ? 0 : 1;
+  if (brandAppearsInInvoice(invoice, choice.brand)) return exactDate ? 0 : 1;
   return exactDate ? 2 : Number.POSITIVE_INFINITY;
 }
 
@@ -180,36 +178,48 @@ function extractLegalName(text) {
   if (!text) return "";
 
   const fieldPattern =
-    /(поставщик(?:\s*\(\s*исполнитель\s*\))?|арендодатель|получатель|покупатель|плательщик)(?=\s|:|$)\s*:?\s*/gi;
+    /(?:^|[^\p{L}\p{N}_])(поставщик(?:\s*\(\s*исполнитель\s*\))?|арендодатель|грузополучатель|плательщик|получатель|покупатель)(?=\s|:|$)\s*:?\s*/giu;
   const fields = [...text.matchAll(fieldPattern)];
   if (!fields.length) return "";
   const stopAtDetails =
-    /(?:^|[\s,;])(?:инн|кпп|огрн|адрес|р\/с|расчетный\s+счет|бик|сч\.\s*№)(?=[\s:]|$)|,\s*\d{6}(?=[\s,]|$)/i;
+    /(?:^|[\s,;])(?:инн(?:\s*\/\s*кпп)?|кпп|огрн|адрес|р\/с|расчетный\s+счет|банк\s+получателя|бик|счет\s*№|сч\.\s*№)(?=[\s:/]|$)|(?:^|[\s,;])\d{6}(?=[\s,]|$)/i;
   const legalEntityStart =
     /(?:^|[^\p{L}\p{N}_])((?:публичное\s+акционерное\s+общество|непубличное\s+акционерное\s+общество|общество\s+с\s+ограниченной\s+ответственностью|акционерное\s+общество|индивидуальный\s+предприниматель|международная\s+компания|ооо|ао|пао|нао|ип|нпд|филиал))(?![\p{L}\p{N}_])/iu;
 
   function cleanCandidate(source) {
-    return source
+    let candidate = source
       .split(stopAtDetails)[0]
       .replace(/^[\s:—-]+|[\s,;]+$/g, "")
+      .replace(/\s+/g, " ")
       .trim();
+    const bankIndex = candidate.search(/(?:северо-западный\s+)?банк|сбербанк/i);
+    const closingQuoteIndex = Math.max(
+      candidate.lastIndexOf('"'),
+      candidate.lastIndexOf("»"),
+      candidate.lastIndexOf("”"),
+    );
+    if (closingQuoteIndex >= 0 && bankIndex > closingQuoteIndex) {
+      candidate = candidate.slice(0, closingQuoteIndex + 1).trimEnd();
+    }
+    return candidate;
   }
 
-  function findEntity(source) {
-    const match = source.match(legalEntityStart);
+  function findEntity(source, preferLast = false) {
+    const pattern = new RegExp(legalEntityStart.source, `${legalEntityStart.flags}g`);
+    const matches = [...source.matchAll(pattern)];
+    const match = matches[preferLast ? matches.length - 1 : 0];
     if (!match) return "";
     const start = match.index + match[0].length - match[1].length;
-    return cleanCandidate(source.slice(start).split(/[\r\n]/, 1)[0]);
+    return cleanCandidate(source.slice(start));
   }
 
   for (let index = fields.length - 1; index >= 0; index -= 1) {
     const field = fields[index];
-    if (/^(?:покупатель|плательщик|получатель)$/i.test(field[1])) continue;
+    if (!/^(?:поставщик(?:\s*\(\s*исполнитель\s*\))?|арендодатель)$/i.test(field[1])) continue;
 
     const start = field.index + field[0].length;
     const end = fields[index + 1]?.index ?? text.length;
-    const section = text.slice(start, end);
-    const candidate = findEntity(section) || cleanCandidate(section);
+    const candidate = findEntity(text.slice(start, end));
     if (candidate) return candidate;
   }
 
@@ -220,16 +230,12 @@ function extractLegalName(text) {
     const start = field.index + field[0].length;
     const end = fields[index + 1]?.index ?? text.length;
     const section = text.slice(start, end);
-    const entityCandidate = findEntity(section);
-    if (entityCandidate) return entityCandidate;
-
-    const previousLine =
-      text.slice(0, field.index).trimEnd().split(/[\r\n]/).pop() || "";
-    const previousCandidate = findEntity(previousLine);
-    if (previousCandidate) return previousCandidate;
-
-    const candidate = cleanCandidate(section);
+    const candidate = findEntity(section);
     if (candidate) return candidate;
+
+    const previousSection = text.slice(Math.max(0, field.index - 300), field.index);
+    const previousCandidate = findEntity(previousSection, true);
+    if (previousCandidate) return previousCandidate;
   }
 
   return "";
@@ -237,7 +243,7 @@ function extractLegalName(text) {
 
 async function readPdf(file) {
   const pdfjsLib = await pdfjsPromise;
-  if (!pdfjsLib) throw new Error("Не удалось загрузить обработчик PDF. Можно ввести имя вручную.");
+  if (!pdfjsLib) throw new Error("Не удалось загрузить обработчик PDF.");
   const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
   const pages = [];
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
@@ -253,40 +259,159 @@ async function readPdf(file) {
   return pages.join("\n");
 }
 
-async function resolveLegalEntityName(docName) {
-  const response = await fetch("/doc-name/resolve", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ doc_name: docName })
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Не удалось проверить название.");
-  return data;
+function appendText(parent, tagName, className, text) {
+  const element = document.createElement(tagName);
+  if (className) element.className = className;
+  element.textContent = text;
+  parent.appendChild(element);
+  return element;
 }
 
-function manualTemplate() {
-  const period = formatPeriod(periodInput.value);
+function makeLabel(parent, text, input) {
+  const label = appendText(parent, "label", "", text);
+  label.htmlFor = input.id;
+  return label;
+}
+
+function createInvoice(file) {
+  const invoice = {
+    id: String(nextInvoiceId++),
+    file,
+    objectUrl: URL.createObjectURL(file),
+    text: "",
+    searchText: "",
+    extractedName: "",
+    resolvedName: "",
+    legalNameEdited: false,
+    periodEdited: false,
+    manualFilename: false,
+    confirmed: false,
+    lookupStale: false,
+    lookupData: null,
+    page: document.createElement("article"),
+    elements: {}
+  };
+  invoice.page.className = "invoice-slide";
+  invoice.page.dataset.invoiceId = invoice.id;
+  invoice.elements.preview = document.createElement("iframe");
+  invoice.elements.preview.className = "invoice-pdf-preview";
+  invoice.elements.preview.title = `Предпросмотр файла ${file.name}`;
+  invoice.elements.preview.src = `${invoice.objectUrl}#toolbar=1&navpanes=0`;
+  invoice.elements.preview.setAttribute("loading", "lazy");
+  invoice.page.appendChild(invoice.elements.preview);
+
+  const content = document.createElement("div");
+  content.className = "invoice-slide-content";
+  invoice.page.appendChild(content);
+  const fileNamePreview = appendText(content, "h2", "invoice-file-name", file.name);
+  fileNamePreview.title = file.name;
+  invoice.elements.status = appendText(content, "p", "invoice-page-status", "Читаем PDF…");
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.autocomplete = "off";
+  nameInput.placeholder = "Например: ООО «Компания»";
+  nameInput.id = `legal-name-${invoice.id}`;
+  invoice.elements.legalName = nameInput;
+  makeLabel(content, "Юридическое лицо в документе", nameInput);
+  content.appendChild(nameInput);
+
+  const periodInput = document.createElement("input");
+  periodInput.type = "text";
+  periodInput.autocomplete = "off";
+  periodInput.placeholder = "16.11.2026-30.11.2026";
+  periodInput.id = `invoice-period-${invoice.id}`;
+  invoice.elements.period = periodInput;
+  makeLabel(content, "Период, найденный в документе", periodInput);
+  content.appendChild(periodInput);
+
+  invoice.elements.lookupStatus = appendText(content, "p", "lookup-status", "");
+  invoice.elements.lookupButton = appendText(content, "button", "primary-btn", "Найти размещения в Фо-Во");
+  invoice.elements.lookupButton.type = "button";
+  invoice.elements.lookupResults = document.createElement("section");
+  invoice.elements.lookupResults.className = "lookup-results";
+  invoice.elements.lookupResults.hidden = true;
+  content.appendChild(invoice.elements.lookupResults);
+
+  const filenameSection = document.createElement("section");
+  filenameSection.className = "filename-section";
+  content.appendChild(filenameSection);
+  const filenameInput = document.createElement("input");
+  filenameInput.type = "text";
+  filenameInput.autocomplete = "off";
+  filenameInput.id = `filename-input-${invoice.id}`;
+  invoice.elements.filename = filenameInput;
+  makeLabel(filenameSection, "Имя файла", filenameInput);
+  filenameSection.appendChild(filenameInput);
+  appendText(filenameSection, "p", "filename-extension", "Расширение .pdf будет добавлено автоматически.");
+  appendText(filenameSection, "div", "filename-preview-label", "Предпросмотр");
+  invoice.elements.filenamePreview = appendText(filenameSection, "div", "filename-preview", "");
+
+  const bottomActions = document.createElement("div");
+  bottomActions.className = "invoice-bottom-actions";
+  const fileActions = document.createElement("div");
+  fileActions.className = "invoice-file-actions";
+  invoice.elements.confirmButton = appendText(fileActions, "button", "primary-btn", "Подтвердить имя");
+  invoice.elements.confirmButton.type = "button";
+  invoice.elements.downloadButton = appendText(fileActions, "button", "primary-btn", "Скачать файл");
+  invoice.elements.downloadButton.type = "button";
+  bottomActions.appendChild(fileActions);
+
+  const pageNavigation = document.createElement("nav");
+  pageNavigation.className = "invoice-page-navigation";
+  pageNavigation.setAttribute("aria-label", "Навигация по счетам");
+  invoice.elements.previousPage = appendText(pageNavigation, "button", "", "←");
+  invoice.elements.previousPage.type = "button";
+  invoice.elements.previousPage.setAttribute("aria-label", "Предыдущий счет");
+  invoice.elements.pageNumbers = document.createElement("div");
+  invoice.elements.pageNumbers.className = "invoice-page-numbers";
+  pageNavigation.appendChild(invoice.elements.pageNumbers);
+  invoice.elements.nextPage = appendText(pageNavigation, "button", "", "→");
+  invoice.elements.nextPage.type = "button";
+  invoice.elements.nextPage.setAttribute("aria-label", "Следующий счет");
+  bottomActions.appendChild(pageNavigation);
+  filenameSection.appendChild(bottomActions);
+
+  nameInput.addEventListener("input", () => {
+    invoice.legalNameEdited = true;
+    invoice.confirmed = false;
+    invoice.lookupStale = true;
+    invoice.elements.lookupStatus.textContent =
+      "Название изменено. Нажмите «Найти размещения в Фо-Во», чтобы обновить строки.";
+    updateFilenamePreview(invoice);
+  });
+  periodInput.addEventListener("input", () => {
+    invoice.periodEdited = true;
+    invoice.confirmed = false;
+    invoice.lookupStale = true;
+    invoice.elements.lookupStatus.textContent =
+      "Период изменен. Нажмите «Найти размещения в Фо-Во», чтобы обновить строки.";
+    updateFilenamePreview(invoice);
+  });
+  filenameInput.addEventListener("input", () => {
+    const safeValue = safeFilename(filenameInput.value);
+    if (safeValue !== filenameInput.value) filenameInput.value = safeValue;
+    invoice.manualFilename = true;
+    invoice.confirmed = false;
+    updateFilenamePreview(invoice);
+  });
+  invoice.elements.lookupButton.addEventListener("click", () => requestLookup(invoice));
+  invoice.elements.previousPage.addEventListener("click", () => movePage(-1));
+  invoice.elements.nextPage.addEventListener("click", () => movePage(1));
+  invoice.elements.pageNumbers.addEventListener("click", handlePageNumberClick);
+  invoice.elements.confirmButton.addEventListener("click", () => {
+    invoice.confirmed = true;
+    updateFilenamePreview(invoice);
+  });
+  invoice.elements.downloadButton.addEventListener("click", () => downloadInvoice(invoice));
+  invoice.elements.filename.value = manualTemplate(invoice);
+  updateFilenamePreview(invoice);
+  return invoice;
+}
+
+function manualTemplate(invoice) {
+  const period = formatPeriod(invoice.elements.period.value);
   return safeFilename(`ТЦ  (г. ) ${filenameSeparator}  ${filenameSeparator} ${period}_`);
-}
-
-function setFilename(value) {
-  manualFilename = false;
-  filenameInput.value = safeFilename(value);
-  updateFilenamePreview();
-}
-
-function selectedChoices() {
-  if (!lookupData) return [];
-  const selected = [];
-  lookupResults.querySelectorAll(".mall-choice").forEach((card) => {
-    const checkbox = card.querySelector(".mall-choice-checkbox");
-    const select = card.querySelector(".mall-choice-select");
-    if (!checkbox.checked || !select.value) return;
-    const pair = lookupData.pairs[Number(card.dataset.pairIndex)];
-    const choice = pair.choices[Number(select.value)];
-    if (choice) selected.push({ pair, choice });
-  });
-  return selected;
 }
 
 function mallNameForDisplay(mall) {
@@ -296,65 +421,76 @@ function mallNameForDisplay(mall) {
     .trim();
 }
 
-function suggestedFilename() {
-  const selected = selectedChoices();
+function selectedChoices(invoice) {
+  if (!invoice.lookupData) return [];
+  const selected = [];
+  invoice.elements.lookupResults.querySelectorAll(".mall-choice").forEach((card) => {
+    const checkbox = card.querySelector(".mall-choice-checkbox");
+    const choiceInput = card.querySelector(".mall-choice-option-input:checked");
+    if (!checkbox.checked || !choiceInput) return;
+    const pair = invoice.lookupData.pairs[Number(card.dataset.pairIndex)];
+    const choice = pair.choices[Number(choiceInput.value)];
+    if (choice) selected.push({ pair, choice });
+  });
+  return selected;
+}
+
+function suggestedFilename(invoice) {
+  const selected = selectedChoices(invoice);
   if (!selected.length) return "";
   const brands = [...new Set(selected.map(({ choice }) => choice.brand.trim()))];
   if (brands.length !== 1 || !brands[0]) return "";
-  const period = formatPeriod(periodInput.value);
+  const period = formatPeriod(invoice.elements.period.value);
   if (!period) return "";
-  const malls = selected.map(({ pair }) => {
-    const mall = mallNameForDisplay(pair.mall);
-    return `ТЦ ${mall} (г. ${pair.city})`;
-  });
-  return safeFilename(`${malls.join(", ")} ${filenameSeparator} ${brands[0]} ${filenameSeparator} ${period}_`);
+  const cities = new Set(selected.map(({ pair }) => normalizeBrandSearchText(pair.city)));
+  const malls = selected.map(({ pair }) => mallNameForDisplay(pair.mall));
+  const mallNames = cities.size === 1
+    ? `ТЦ ${malls.join(", ")} (г. ${selected[0].pair.city})`
+    : selected.map(({ pair }, index) => `ТЦ ${malls[index]} (г. ${pair.city})`).join(", ");
+  return safeFilename(`${mallNames} ${filenameSeparator} ${brands[0]} ${filenameSeparator} ${period}_`);
 }
 
-function updateFilenamePreview() {
-  const suggested = suggestedFilename();
-  const selectionMessage = lookupResults.querySelector(".selection-message");
-  const selected = selectedChoices();
+function updateFilenamePreview(invoice) {
+  const suggested = suggestedFilename(invoice);
+  const selectionMessage = invoice.elements.lookupResults.querySelector(".selection-message");
+  const selected = selectedChoices(invoice);
   const brands = [...new Set(selected.map(({ choice }) => choice.brand.trim()))];
   const invalidBrands = selected.length > 0 && (brands.length !== 1 || !brands[0]);
-  if (!manualFilename) {
-    filenameInput.value = suggested || manualTemplate();
+  if (!invoice.manualFilename) {
+    invoice.elements.filename.value = suggested || manualTemplate(invoice);
   }
   if (selectionMessage) {
     selectionMessage.textContent = invalidBrands
       ? "Для одного имени выберите ТЦ с одним и тем же заполненным брендом или введите имя вручную."
-      : (!formatPeriod(periodInput.value) && selected.length
+      : (!formatPeriod(invoice.elements.period.value) && selected.length
         ? "Укажите период счета, чтобы сформировать имя."
         : "");
   }
-  const baseName = filenameInput.value.trim().replace(/\.pdf$/i, "");
-  filenamePreview.textContent = baseName ? `${baseName}.pdf` : "Введите имя файла.";
-  const placeholder = manualTemplate().replace(/\.pdf$/i, "");
+  const baseName = invoice.elements.filename.value.trim().replace(/\.pdf$/i, "");
+  const placeholder = manualTemplate(invoice).replace(/\.pdf$/i, "");
   const incompleteTemplate = !suggested && baseName === placeholder;
-  downloadButton.disabled =
-    !invoiceFile || !baseName || incompleteTemplate || (invalidBrands && !manualFilename);
+  const valid = Boolean(
+    baseName &&
+    !incompleteTemplate &&
+    !(invalidBrands && !invoice.manualFilename) &&
+    !(invoice.lookupStale && !invoice.manualFilename)
+  );
+  invoice.elements.filenamePreview.textContent = baseName ? `${baseName}.pdf` : "Введите имя файла.";
+  invoice.elements.confirmButton.disabled = !valid || invoice.confirmed;
+  invoice.elements.confirmButton.textContent = invoice.confirmed ? "Имя подтверждено" : "Подтвердить имя";
+  invoice.elements.downloadButton.disabled = !invoice.confirmed || !valid;
+  updateBatchDownloadStatus();
 }
 
-function appendText(parent, tagName, className, text) {
-  const element = document.createElement(tagName);
-  if (className) element.className = className;
-  element.textContent = text;
-  parent.appendChild(element);
-  return element;
-}
-
-function renderMatches(data) {
-  lookupData = data;
-  lookupResults.replaceChildren();
-  lookupResults.hidden = false;
+function renderMatches(invoice, data) {
+  invoice.lookupData = data;
+  const results = invoice.elements.lookupResults;
+  results.replaceChildren();
+  results.hidden = false;
 
   if (!data.legal_entity_found) {
-    appendText(
-      lookupResults,
-      "p",
-      "lookup-message",
-      "Юридическое лицо не найдено в таблице. Заполните имя файла вручную."
-    );
-    setFilename(manualTemplate());
+    appendText(results, "p", "lookup-message", "Юридическое лицо не найдено в таблице. Проверьте название или заполните имя файла вручную.");
+    setFilename(invoice, manualTemplate(invoice));
     return;
   }
 
@@ -362,29 +498,18 @@ function renderMatches(data) {
     .map((pair, pairIndex) => ({ pair, pairIndex }))
     .filter(({ pair }) => pair.choices.length > 0);
   if (!availablePairs.length) {
-    appendText(
-      lookupResults,
-      "p",
-      "lookup-message",
-      "В Фо-Во нет доступных строк для найденных ТЦ. Заполните имя файла вручную."
-    );
-    setFilename(manualTemplate());
+    appendText(results, "p", "lookup-message", "В Фо-Во нет доступных строк для найденных ТЦ. Заполните имя файла вручную.");
+    setFilename(invoice, manualTemplate(invoice));
     return;
   }
 
-  appendText(
-    lookupResults,
-    "p",
-    "lookup-message",
-    `Выберите один или несколько ТЦ.`
-  );
-
-  const startDate = periodStartIso(periodInput.value);
+  appendText(results, "p", "lookup-message", "Выберите один или несколько ТЦ.");
+  const startDate = periodStartIso(invoice.elements.period.value);
   const autoSelections = availablePairs.map(({ pair }) => {
-    const choiceIndex = autoSelectedChoiceIndex(pair, startDate);
+    const choiceIndex = autoSelectedChoiceIndex(invoice, pair, startDate);
     return {
       choiceIndex,
-      compatibility: autoChoiceCompatibility(pair, choiceIndex, startDate)
+      compatibility: autoChoiceCompatibility(invoice, pair, choiceIndex, startDate)
     };
   });
   const bestCompatibility = Math.min(
@@ -399,7 +524,7 @@ function renderMatches(data) {
       autoSelections[availableIndex];
     const brandMatchedChoices = pair.choices
       .map((choice, index) => ({ choice, index }))
-      .filter(({ choice }) => brandAppearsInInvoice(choice.brand));
+      .filter(({ choice }) => brandAppearsInInvoice(invoice, choice.brand));
     const hasBrandMatch = brandMatchedChoices.length > 0;
     const autoChoice = autoChoiceIndex >= 0 ? pair.choices[autoChoiceIndex] : null;
     const choicesToShow = hasBrandMatch
@@ -412,238 +537,377 @@ function renderMatches(data) {
     checkbox.className = "mall-choice-checkbox";
     checkbox.checked = availablePairs.length === 1 ||
       (Number.isFinite(bestCompatibility) && compatibility === bestCompatibility);
-    heading.append(
-      checkbox,
-      document.createTextNode(` ТЦ ${mallNameForDisplay(pair.mall)} (г. ${pair.city})`)
+    appendText(
+      heading,
+      "span",
+      "mall-choice-label",
+      `ТЦ ${mallNameForDisplay(pair.mall)} (г. ${pair.city})`
     );
+    heading.prepend(checkbox);
     card.appendChild(heading);
 
     let hint;
-    if (
-      autoChoice &&
-      hasBrandMatch &&
-      autoChoice.start_date_iso === periodStartIso(periodInput.value)
-    ) {
-      hint = "Бренд в счёте и дата начала совпали. Вариант выбран автоматически:";
+    if (autoChoice && hasBrandMatch && autoChoice.start_date_iso === startDate) {
+      hint = "Бренд в счете и дата начала совпали. Вариант выбран автоматически:";
     } else if (autoChoice && hasBrandMatch) {
-      hint = "Выбран вариант с брендом из счёта, ближайший к дате начала:";
+      hint = "Выбран вариант с брендом из счета, ближайший к дате начала:";
     } else if (autoChoice) {
-      hint = "Бренд из счёта среди строк не найден; выбрана строка с точной датой начала:";
+      hint = "Бренд из счета среди строк не найден; выбрана строка с точной датой начала:";
     } else if (hasBrandMatch) {
-      hint = "Бренд в счёте найден, но период не позволяет выбрать строку автоматически.";
-    } else if (periodStartIso(periodInput.value)) {
+      hint = "Бренд в счете найден, но период не позволяет выбрать строку автоматически.";
+    } else if (startDate) {
       hint = "Строка с точной датой начала не найдена. Выберите вручную:";
     } else {
       hint = "Укажите период счета, чтобы выбрать строку автоматически.";
     }
 
-    const select = document.createElement("select");
-    select.className = "mall-choice-select";
-    select.size = Math.min(choicesToShow.length, 6);
-    select.setAttribute("aria-label", `Варианты для ТЦ ${mallNameForDisplay(pair.mall)}`);
+    const choiceList = document.createElement("div");
+    choiceList.className = "mall-choice-list";
+    choiceList.setAttribute("role", "group");
+    choiceList.setAttribute("aria-label", `Варианты для ТЦ ${mallNameForDisplay(pair.mall)}`);
+    const selectedIndex = autoChoiceIndex >= 0
+      ? autoChoiceIndex
+      : choicesToShow[0]?.index;
     choicesToShow.forEach(({ choice, index }) => {
-      const option = document.createElement("option");
-      option.value = String(index);
-      option.textContent = `Строка ${choice.row}: ${choice.af || "—"}`;
-      option.title = option.textContent;
-      select.appendChild(option);
+      const option = document.createElement("label");
+      option.className = "mall-choice-option";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.className = "mall-choice-option-input";
+      input.name = `phovo-${invoice.id}-${pairIndex}`;
+      input.value = String(index);
+      input.checked = index === selectedIndex;
+      const optionText = appendText(
+        option,
+        "span",
+        "mall-choice-option-text",
+        `Строка ${choice.row}: ${choice.af || "—"}`
+      );
+      input.setAttribute("aria-label", optionText.textContent);
+      option.prepend(input);
+      input.addEventListener("change", () => {
+        invoice.confirmed = false;
+        invoice.manualFilename = false;
+        updateFilenamePreview(invoice);
+      });
+      choiceList.appendChild(option);
     });
-    if (autoChoiceIndex >= 0) select.value = String(autoChoiceIndex);
-    card.appendChild(select);
-    const lineDetails = appendText(card, "p", "phovo-row-details", "");
-    const updateLineDetails = () => {
-      const selectedOption = select.options[select.selectedIndex];
-      lineDetails.textContent = selectedOption ? selectedOption.textContent : "";
-      select.title = lineDetails.textContent;
-    };
-    updateLineDetails();
+    card.appendChild(choiceList);
     appendText(card, "p", "mall-choice-hint", hint);
-    select.addEventListener("change", () => {
-      updateLineDetails();
-      manualFilename = false;
-      updateFilenamePreview();
-    });
     checkbox.addEventListener("change", () => {
-      manualFilename = false;
-      updateFilenamePreview();
+      invoice.confirmed = false;
+      invoice.manualFilename = false;
+      updateFilenamePreview(invoice);
     });
-    lookupResults.appendChild(card);
+    results.appendChild(card);
   });
-
-  updateFilenamePreview();
+  updateFilenamePreview(invoice);
 }
 
-async function chooseFile(file) {
-  if (!file) return;
-  if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
-    invoiceStatus.textContent = "Выберите PDF-файл.";
+function setFilename(invoice, value) {
+  invoice.manualFilename = false;
+  invoice.elements.filename.value = safeFilename(value);
+  updateFilenamePreview(invoice);
+}
+
+async function processPdf(invoice) {
+  try {
+    invoice.text = await readPdf(invoice.file);
+    invoice.searchText = normalizeBrandSearchText(invoice.text);
+    invoice.extractedName = extractLegalName(invoice.text);
+    if (!invoice.legalNameEdited) {
+      invoice.elements.legalName.value = invoice.extractedName;
+    }
+    if (!invoice.periodEdited) {
+      invoice.elements.period.value = formatPeriod(invoice.text);
+    }
+    if (!invoice.text.trim()) {
+      invoice.elements.status.textContent =
+        "Текст не извлечен (возможно, это скан). Заполните название и период вручную.";
+    } else if (!invoice.extractedName) {
+      invoice.elements.status.textContent =
+        "Поле Поставщик/Арендодатель не найдено. Проверьте название и заполните его вручную.";
+    } else {
+      invoice.elements.status.textContent = "Документ прочитан; проверяем Контрагент и Фо-Во…";
+    }
+    updateFilenamePreview(invoice);
+  } catch (error) {
+    invoice.elements.status.textContent = `Не удалось прочитать PDF: ${error.message}`;
+  }
+}
+
+async function submitInitialBatch(batch) {
+  const documents = batch
+    .filter((invoice) => invoice.extractedName)
+    .map((invoice) => ({
+      id: invoice.id,
+      doc_name: invoice.extractedName,
+      period_start: periodStartIso(invoice.elements.period.value)
+    }));
+  if (!documents.length) return;
+
+  invoiceStatus.textContent = `Ищем данные для ${documents.length} из ${batch.length} счетов…`;
+  try {
+    const response = await fetch("/doc-name/lookup-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ documents })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Не удалось выполнить поиск.");
+    const resultsById = new Map(data.results.map((result) => [result.id, result]));
+    for (const invoice of batch) {
+      const result = resultsById.get(invoice.id);
+      if (!result) continue;
+      invoice.lookupData = result;
+      invoice.resolvedName = result.matched_name || "";
+      invoice.lookupStale = invoice.legalNameEdited || invoice.periodEdited;
+      if (result.legal_entity_found && result.matched_name) {
+        if (!invoice.legalNameEdited) {
+          invoice.elements.legalName.value = result.matched_name;
+        }
+        invoice.elements.status.textContent =
+          `Контрагент найден: ${result.matched_name}.`;
+        renderMatches(invoice, result);
+      } else {
+        invoice.elements.status.textContent =
+          "Поставщик не найден в таблице Контрагент. Введите название вручную.";
+        renderMatches(invoice, result);
+      }
+    }
+    invoiceStatus.textContent = "";
+  } catch (error) {
+    for (const invoice of batch) {
+      if (!invoice.extractedName) continue;
+      invoice.elements.status.textContent =
+        `Не удалось проверить таблицы: ${error.message}. Можно продолжить вручную.`;
+    }
+    invoiceStatus.textContent = "Не удалось выполнить поиск; Нажмите кнопку \"Найти размещения\".";
+  }
+}
+
+async function addFiles(fileList) {
+  if (processingFiles) {
+    invoiceStatus.textContent = "Дождитесь завершения обработки выбранных PDF.";
+    return;
+  }
+  const selectedFiles = Array.from(fileList);
+  const validFiles = selectedFiles.filter((file) =>
+    file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf"
+  );
+  const invalidCount = selectedFiles.length - validFiles.length;
+  if (!validFiles.length) {
+    invoiceStatus.textContent = "Выберите хотя бы один PDF-файл.";
     return;
   }
 
-  invoiceFile = file;
-  lookupData = null;
-  lookupRequestId += 1;
-  lookupButton.disabled = false;
-  manualFilename = false;
-  manualLegalNameEdited = false;
-  manualPeriodEdited = false;
-  lookupResults.replaceChildren();
-  lookupResults.hidden = true;
-  lookupStatus.textContent = "";
-  details.hidden = false;
-  filenameSection.hidden = false;
-  filenameInput.value = "";
-  invoiceSearchText = "";
-  updateFilenamePreview();
+  const batch = validFiles.map((file) => {
+    const invoice = createInvoice(file);
+    invoices.push(invoice);
+    invoicePages.appendChild(invoice.page);
+    return invoice;
+  });
+  currentPageIndex = invoices.length - batch.length;
+  uploadInstructions.hidden = true;
+  dropZone.classList.add("has-files");
+  uploadPrompt.hidden = true;
+  carousel.hidden = false;
+  batchDownloads.hidden = false;
+  renderCarousel();
+  if (invalidCount) {
+    invoiceStatus.textContent = `Файлов не в формате PDF пропущено: ${invalidCount}.`;
+  } else {
+    invoiceStatus.textContent = "";
+  }
 
-  try {
-    const text = await readPdf(file);
-    invoiceSearchText = normalizeBrandSearchText(text);
-    const extractedName = extractLegalName(text);
-    if (!manualLegalNameEdited) legalNameInput.value = "";
-    if (!manualPeriodEdited) periodInput.value = formatPeriod(text);
-    if (!text.trim()) {
-      invoiceStatus.textContent =
-        "Не удалось извлечь текст. Возможно, PDF является сканом; OCR не поддерживается. Заполните поле ЮрЛица вручную.";
-    } else if (extractedName) {
-      invoiceStatus.textContent = "Проверяем поставщика в таблице Контрагент…";
-      try {
-        const result = await resolveLegalEntityName(extractedName);
-        if (result.legal_entity_found && result.matched_name) {
-          if (!manualLegalNameEdited) legalNameInput.value = result.matched_name;
-          invoiceStatus.textContent =
-            `Файл «${file.name}» обработан. Для проверки передано только название поставщика, не PDF.`;
-          if (
-            !manualLegalNameEdited &&
-            !manualPeriodEdited &&
-            periodStartIso(periodInput.value)
-          ) {
-            await performLookup();
-          } else if (!periodStartIso(periodInput.value)) {
-            lookupStatus.textContent =
-              "Период не найден в документе. Укажите его и нажмите «Найти размещения в Фо-Во».";
-          } else {
-            lookupStatus.textContent =
-              "Данные изменены вручную. Нажмите «Найти размещения в Фо-Во».";
-          }
-        } else {
-          invoiceStatus.textContent =
-            "Поставщик из счета не найден в таблице Контрагент. Введите название вручную; PDF остается на вашем устройстве.";
-        }
-      } catch (error) {
-        invoiceStatus.textContent =
-          `Не удалось проверить поставщика в таблице: ${error.message}. Название можно ввести вручную.`;
-      }
-    } else {
-      invoiceStatus.textContent =
-        "В документе не найдено поле Поставщик/Арендодатель. Введите название вручную; PDF остается на вашем устройстве.";
+  processingFiles = true;
+  addFilesButton.disabled = true;
+  for (const invoice of batch) {
+    await processPdf(invoice);
+  }
+  await submitInitialBatch(batch);
+  if (invalidCount) {
+    const skippedMessage = `Файлов не в формате PDF пропущено: ${invalidCount}.`;
+    invoiceStatus.textContent = [invoiceStatus.textContent, skippedMessage]
+      .filter(Boolean)
+      .join(" ");
+  }
+  processingFiles = false;
+  addFilesButton.disabled = false;
+  renderCarousel();
+}
+
+function renderCarousel() {
+  topPreviousPageButton.disabled = currentPageIndex <= 0;
+  topNextPageButton.disabled = currentPageIndex >= invoices.length - 1;
+  renderPageNumbers(topPageNumbers, currentPageIndex);
+  invoices.forEach((invoice, index) => {
+    invoice.page.hidden = index !== currentPageIndex;
+    invoice.elements.previousPage.disabled = currentPageIndex <= 0;
+    invoice.elements.nextPage.disabled = currentPageIndex >= invoices.length - 1;
+    renderPageNumbers(invoice.elements.pageNumbers, index);
+  });
+  updateBatchDownloadStatus();
+}
+
+function pageNavigationItems(total, current) {
+  if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
+  if (current <= 3) return [1, 2, 3, "ellipsis", total];
+  if (current >= total - 2) {
+    return [1, "ellipsis", total - 2, total - 1, total];
+  }
+  return [1, "ellipsis", current - 1, current, current + 1, "ellipsis", total];
+}
+
+function renderPageNumbers(pageNumbers, index) {
+  pageNumbers.replaceChildren();
+  pageNavigationItems(invoices.length, currentPageIndex + 1).forEach((item) => {
+    if (item === "ellipsis") {
+      appendText(pageNumbers, "span", "page-number-ellipsis", "…");
+      return;
     }
-    setFilename(manualTemplate());
+    const button = appendText(pageNumbers, "button", "page-number", String(item));
+    button.type = "button";
+    button.dataset.pageIndex = String(item - 1);
+    button.setAttribute("aria-label", `Страница ${item}`);
+    if (index === currentPageIndex && item === currentPageIndex + 1) {
+      button.setAttribute("aria-current", "page");
+    }
+  });
+}
+
+function handlePageNumberClick(event) {
+  const pageButton = event.target.closest("[data-page-index]");
+  if (!pageButton) return;
+  currentPageIndex = Number(pageButton.dataset.pageIndex);
+  renderCarousel();
+}
+
+function movePage(offset) {
+  const nextIndex = currentPageIndex + offset;
+  if (nextIndex < 0 || nextIndex >= invoices.length) return;
+  currentPageIndex = nextIndex;
+  renderCarousel();
+}
+
+async function requestLookup(invoice) {
+  const docName = invoice.elements.legalName.value.trim();
+  if (!docName) {
+    invoice.elements.lookupStatus.textContent = "Введите юридическое лицо.";
+    return;
+  }
+  const periodStart = periodStartIso(invoice.elements.period.value);
+  const button = invoice.elements.lookupButton;
+  button.disabled = true;
+  invoice.elements.lookupStatus.textContent = "Ищем в таблицах…";
+  try {
+    let response;
+    if (
+      invoice.lookupData?.legal_entity_found &&
+      docName === invoice.resolvedName
+    ) {
+      response = await fetch("/doc-name/phovo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pairs: invoice.lookupData.pairs.map(({ mall, city }) => ({ mall, city })),
+          period_start: periodStart
+        })
+      });
+    } else {
+      response = await fetch("/doc-name/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ doc_name: docName, period_start: periodStart })
+      });
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Не удалось выполнить поиск.");
+    if (data.matched_name) {
+      invoice.resolvedName = data.matched_name;
+      invoice.elements.legalName.value = data.matched_name;
+      invoice.legalNameEdited = false;
+    }
+    invoice.lookupData = data.legal_entity_found === undefined
+      ? { ...invoice.lookupData, pairs: data.pairs }
+      : data;
+    invoice.lookupStale = false;
+    invoice.confirmed = false;
+    invoice.manualFilename = false;
+    invoice.elements.lookupStatus.textContent = "";
+    renderMatches(invoice, invoice.lookupData);
   } catch (error) {
-    invoiceStatus.textContent = `Не удалось прочитать PDF: ${error.message}`;
-    if (!manualLegalNameEdited) legalNameInput.value = "";
-    if (!manualPeriodEdited) periodInput.value = "";
-    invoiceSearchText = "";
-    setFilename(manualTemplate());
+    invoice.elements.lookupStatus.textContent = `Ошибка поиска: ${error.message}`;
+  } finally {
+    button.disabled = false;
   }
 }
 
-dropZone.addEventListener("click", () => fileInput.click());
-dropZone.addEventListener("keydown", (event) => {
+function confirmedInvoices() {
+  return invoices.filter((invoice) => invoice.confirmed);
+}
+
+function updateBatchDownloadStatus() {
+  if (!invoices.length) return;
+  const confirmed = confirmedInvoices();
+  batchDownloadStatus.textContent = confirmed.length
+    ? `Подтверждено файлов: ${confirmed.length} из ${invoices.length}.`
+    : `Подтвердите имя хотя бы одного файла для скачивания.`;
+  downloadAllButton.disabled = confirmed.length === 0;
+}
+
+function downloadInvoice(invoice) {
+  if (!invoice.confirmed) return;
+  const baseName = safeFilename(invoice.elements.filename.value.trim()).replace(/\.pdf$/i, "");
+  if (!baseName) return;
+  const link = document.createElement("a");
+  link.href = invoice.objectUrl;
+  link.download = `${baseName}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+downloadAllButton.addEventListener("click", () => {
+  confirmedInvoices().forEach(downloadInvoice);
+});
+
+uploadPrompt.addEventListener("click", () => fileInput.click());
+uploadPrompt.addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
     fileInput.click();
   }
 });
-fileInput.addEventListener("change", () => chooseFile(fileInput.files[0]));
+fileInput.addEventListener("change", () => {
+  addFiles(fileInput.files);
+  fileInput.value = "";
+});
+addFilesButton.addEventListener("click", () => fileInput.click());
+topPreviousPageButton.addEventListener("click", () => movePage(-1));
+topNextPageButton.addEventListener("click", () => movePage(1));
+topPageNumbers.addEventListener("click", handlePageNumberClick);
 dropZone.addEventListener("dragover", (event) => {
   event.preventDefault();
   dropZone.classList.add("dragging");
 });
-dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragging"));
+dropZone.addEventListener("dragleave", (event) => {
+  if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove("dragging");
+});
 dropZone.addEventListener("drop", (event) => {
   event.preventDefault();
   dropZone.classList.remove("dragging");
-  chooseFile(event.dataTransfer.files[0]);
+  addFiles(event.dataTransfer.files);
 });
 
-async function performLookup() {
-  if (!legalNameInput.value.trim()) {
-    lookupStatus.textContent = "Введите юридическое лицо или заполните имя файла вручную.";
-    return;
-  }
-  const requestId = ++lookupRequestId;
-  const docName = legalNameInput.value.trim();
-  const periodStart = periodStartIso(periodInput.value);
-  lookupButton.disabled = true;
-  lookupStatus.textContent = "Ищем в таблицах…";
-  lookupResults.hidden = true;
-  lookupResults.replaceChildren();
-  lookupData = null;
-  manualFilename = false;
-  try {
-    const response = await fetch("/doc-name/lookup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        doc_name: docName,
-        period_start: periodStart
-      })
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Не удалось выполнить поиск.");
-    if (requestId !== lookupRequestId) return;
-    lookupStatus.textContent = "";
-    renderMatches(data);
-  } catch (error) {
-    if (requestId !== lookupRequestId) return;
-    lookupStatus.textContent = `Ошибка поиска: ${error.message}`;
-    lookupResults.hidden = true;
-  } finally {
-    if (requestId === lookupRequestId) lookupButton.disabled = false;
-  }
-}
-
-lookupButton.addEventListener("click", performLookup);
-
-function invalidateLookup() {
-  const lookupPending = lookupButton.disabled;
-  lookupRequestId += 1;
-  lookupButton.disabled = false;
-  if (lookupData || lookupPending) {
-    lookupData = null;
-    lookupResults.replaceChildren();
-    lookupResults.hidden = true;
-  }
-  lookupStatus.textContent = "Данные изменились. Нажмите «Найти размещения в Фо-Во».";
-  if (!manualFilename && !filenameSection.hidden) updateFilenamePreview();
-}
-
-legalNameInput.addEventListener("input", () => {
-  manualLegalNameEdited = true;
-  invalidateLookup();
-});
-periodInput.addEventListener("input", () => {
-  manualPeriodEdited = true;
-  invalidateLookup();
-});
-filenameInput.addEventListener("input", () => {
-  const safeValue = safeFilename(filenameInput.value);
-  if (safeValue !== filenameInput.value) filenameInput.value = safeValue;
-  manualFilename = true;
-  updateFilenamePreview();
-});
-
-downloadButton.addEventListener("click", () => {
-  if (!invoiceFile || !filenameInput.value.trim()) return;
-  const baseName = safeFilename(filenameInput.value.trim()).replace(/\.pdf$/i, "");
-  if (!baseName) return;
-  const url = URL.createObjectURL(invoiceFile);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${baseName}.pdf`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+let touchStartX = null;
+invoicePages.addEventListener("touchstart", (event) => {
+  if (event.target.closest("button, input, select, iframe")) return;
+  touchStartX = event.changedTouches[0].clientX;
+}, { passive: true });
+invoicePages.addEventListener("touchend", (event) => {
+  if (touchStartX === null) return;
+  const distance = event.changedTouches[0].clientX - touchStartX;
+  touchStartX = null;
+  if (Math.abs(distance) > 60) movePage(distance < 0 ? 1 : -1);
+}, { passive: true });
