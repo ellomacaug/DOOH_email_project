@@ -29,6 +29,7 @@ const fileInput = document.getElementById("invoice-file");
 const uploadPrompt = document.getElementById("upload-prompt");
 const uploadInstructions = document.getElementById("upload-instructions");
 const carousel = document.getElementById("invoice-carousel");
+const legalEntitiesUrl = carousel.dataset.legalEntitiesUrl;
 const invoicePages = document.getElementById("invoice-pages");
 const addFilesButton = document.getElementById("add-files-button");
 const topPreviousPageButton = document.getElementById("top-previous-page");
@@ -307,6 +308,30 @@ function createInvoice(file) {
   const fileNamePreview = appendText(content, "h2", "invoice-file-name", file.name);
   fileNamePreview.title = file.name;
   invoice.elements.status = appendText(content, "p", "invoice-page-status", "Читаем PDF…");
+  invoice.elements.legalEntitiesLink = appendText(
+    content,
+    "p",
+    "invoice-page-status",
+    ""
+  );
+  invoice.elements.legalEntitiesLink.hidden = true;
+  if (legalEntitiesUrl) {
+    const boldText = appendText(
+      invoice.elements.legalEntitiesLink,
+      "strong",
+      "",
+      ""
+    );
+    const link = appendText(
+      boldText,
+      "a",
+      "",
+      "Добавьте нового контрагента в таблицу самостоятельно :)"
+    );
+    link.href = legalEntitiesUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
 
   const nameInput = document.createElement("input");
   nameInput.type = "text";
@@ -490,11 +515,17 @@ function renderMatches(invoice, data) {
   results.hidden = false;
 
   if (!data.legal_entity_found) {
+    invoice.elements.status.textContent =
+      "Поставщик не найден в таблице Контрагент. Введите название вручную.";
+    invoice.elements.legalEntitiesLink.hidden = !legalEntitiesUrl;
     appendText(results, "p", "lookup-message", "Юридическое лицо не найдено в таблице. Проверьте название или заполните имя файла вручную.");
     setFilename(invoice, manualTemplate(invoice));
     return;
   }
 
+  invoice.elements.status.textContent =
+    `Контрагент найден: ${data.matched_name}.`;
+  invoice.elements.legalEntitiesLink.hidden = true;
   const availablePairs = data.pairs
     .map((pair, pairIndex) => ({ pair, pairIndex }))
     .filter(({ pair }) => pair.choices.length > 0);
@@ -667,12 +698,8 @@ async function submitInitialBatch(batch) {
         if (!invoice.legalNameEdited) {
           invoice.elements.legalName.value = result.matched_name;
         }
-        invoice.elements.status.textContent =
-          `Контрагент найден: ${result.matched_name}.`;
         renderMatches(invoice, result);
       } else {
-        invoice.elements.status.textContent =
-          "Поставщик не найден в таблице Контрагент. Введите название вручную.";
         renderMatches(invoice, result);
       }
     }

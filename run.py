@@ -89,7 +89,10 @@ def index():
 
 @app.route("/doc-name")
 def doc_name_page():
-    return render_template("doc_name.html")
+    return render_template(
+        "doc_name.html",
+        legal_entities_url=os.environ.get("LEGAL_ENTITIES", "").strip(),
+    )
 
 
 @app.route("/doc-name/resolve", methods=["POST"])

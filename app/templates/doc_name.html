@@ -19,7 +19,12 @@
                 <strong>Перетащите PDF-счета сюда</strong>
                 <span>или нажмите, чтобы выбрать файлы</span>
             </div>
-            <section id="invoice-carousel" class="invoice-carousel" aria-label="Счета" hidden>
+            <section
+                id="invoice-carousel"
+                class="invoice-carousel"
+                aria-label="Счета"
+                data-legal-entities-url="{{ legal_entities_url }}"
+                hidden>
                 <div class="carousel-toolbar">
                     <button id="add-files-button" type="button">Добавить файлы</button>
                     <nav id="top-page-navigation" class="invoice-page-navigation" aria-label="Навигация по счетам">
