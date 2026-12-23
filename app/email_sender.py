@@ -179,14 +179,32 @@ def get_contacts_from_excel(filepath, template_text=None, doc=None, add_prefix=T
 
                 # build rim_combined: if multiple malls, number them and list rims per mall
                 if len(mall_rims_pairs) > 1:
+                    letters = "абвгдежзийклмнопрстуфхцчшщъыьэюя"
+
+                    def letter_label(index):
+                        label = ""
+                        while index >= 0:
+                            index, remainder = divmod(index, len(letters))
+                            label = letters[remainder] + label
+                            index -= 1
+                        return label
+
                     numbered_sections = []
                     for i, (mname, rims_text) in enumerate(mall_rims_pairs, start=1):
-                        section = f"{i}) {mname}\n{rims_text}".strip()
+                        numbered_rims = "\n".join(
+                            f"{letter_label(j)}) {rim}"
+                            for j, rim in enumerate(rims_text.splitlines())
+                        )
+                        section = f"{i}) {mname}:\n{numbered_rims}".strip()
                         numbered_sections.append(section)
                     rim_combined = "\n\n".join(numbered_sections)
                 else:
-                    # single mall: just the rims text (no numbering)
-                    rim_combined = mall_rims_pairs[0][1] if mall_rims_pairs else ""
+                    # single mall: number the rims without numbering the mall
+                    rims_text = mall_rims_pairs[0][1] if mall_rims_pairs else ""
+                    rim_combined = "\n".join(
+                        f"{i}) {rim}"
+                        for i, rim in enumerate(rims_text.splitlines(), start=1)
+                    )
 
             combined_contacts.append(
                 {
