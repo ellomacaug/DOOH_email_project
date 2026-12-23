@@ -569,6 +569,13 @@ small {
   text-align: center;
 }
 
+.batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
 .filename-extension,
 .filename-preview-label {
   margin: 4.8px 0;

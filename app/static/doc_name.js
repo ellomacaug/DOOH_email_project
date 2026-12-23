@@ -37,6 +37,7 @@ const topPageNumbers = document.getElementById("top-page-numbers");
 const invoiceStatus = document.getElementById("invoice-status");
 const batchDownloads = document.getElementById("batch-downloads");
 const batchDownloadStatus = document.getElementById("batch-download-status");
+const confirmAllButton = document.getElementById("confirm-all-button");
 const downloadAllButton = document.getElementById("download-all-button");
 
 const invoices = [];
@@ -850,11 +851,21 @@ function confirmedInvoices() {
 function updateBatchDownloadStatus() {
   if (!invoices.length) return;
   const confirmed = confirmedInvoices();
+  confirmAllButton.disabled = !invoices.some(
+    (invoice) => !invoice.elements.confirmButton.disabled
+  );
   batchDownloadStatus.textContent = confirmed.length
     ? `Подтверждено файлов: ${confirmed.length} из ${invoices.length}.`
     : `Подтвердите имя хотя бы одного файла для скачивания.`;
   downloadAllButton.disabled = confirmed.length === 0;
 }
+
+confirmAllButton.addEventListener("click", () => {
+  invoices.forEach((invoice) => {
+    if (!invoice.elements.confirmButton.disabled) invoice.confirmed = true;
+  });
+  invoices.forEach(updateFilenamePreview);
+});
 
 function downloadInvoice(invoice) {
   if (!invoice.confirmed) return;
