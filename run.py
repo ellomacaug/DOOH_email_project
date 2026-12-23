@@ -19,6 +19,12 @@ from app.email_sender import (
     pluralize,
     send_batch,
 )
+from app.doc_name import (
+    lookup_invoice,
+    lookup_invoices,
+    refresh_phovo,
+    resolve_legal_entity_name,
+)
 
 load_dotenv()
 
@@ -79,6 +85,126 @@ def index():
     return render_template(
         "index.html", templates=templates, default_template=templates["new_rim"]
     )
+
+
+@app.route("/doc-name")
+def doc_name_page():
+    return render_template("doc_name.html")
+
+
+@app.route("/doc-name/resolve", methods=["POST"])
+def doc_name_resolve():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Ожидаются данные JSON."}), 400
+
+    doc_name = str(payload.get("doc_name", "")).strip()
+    if not doc_name:
+        return jsonify({"error": "Укажите юридическое лицо."}), 400
+
+    try:
+        return jsonify(resolve_legal_entity_name(doc_name))
+    except ValueError as error:
+        app.logger.error("Invoice spreadsheet configuration/data error: %s", error)
+        return jsonify({"error": str(error)}), 503
+    except RuntimeError as error:
+        app.logger.error("Invoice spreadsheet lookup failed: %s", error)
+        return jsonify({"error": str(error)}), 502
+
+
+@app.route("/doc-name/lookup", methods=["POST"])
+def doc_name_lookup():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Ожидаются данные JSON."}), 400
+
+    doc_name = str(payload.get("doc_name", "")).strip()
+    period_start = str(payload.get("period_start", "")).strip()
+    if not doc_name:
+        return jsonify({"error": "Укажите юридическое лицо."}), 400
+    if period_start:
+        try:
+            time.strptime(period_start, "%Y-%m-%d")
+        except ValueError:
+            return jsonify({"error": "Некорректная дата начала периода."}), 400
+
+    try:
+        return jsonify(lookup_invoice(doc_name, period_start))
+    except ValueError as error:
+        app.logger.error("Invoice spreadsheet configuration/data error: %s", error)
+        return jsonify({"error": str(error)}), 503
+    except RuntimeError as error:
+        app.logger.error("Invoice spreadsheet lookup failed: %s", error)
+        return jsonify({"error": str(error)}), 502
+
+
+@app.route("/doc-name/lookup-batch", methods=["POST"])
+def doc_name_lookup_batch():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("documents"), list):
+        return jsonify({"error": "Ожидается список документов."}), 400
+
+    documents = []
+    for document in payload["documents"]:
+        if not isinstance(document, dict):
+            return jsonify({"error": "Некорректные данные документа."}), 400
+        period_start = str(document.get("period_start", "")).strip()
+        if period_start:
+            try:
+                time.strptime(period_start, "%Y-%m-%d")
+            except ValueError:
+                return jsonify({"error": "Некорректная дата начала периода."}), 400
+        documents.append(
+            {
+                "id": str(document.get("id", "")),
+                "doc_name": str(document.get("doc_name", "")).strip(),
+                "period_start": period_start,
+            }
+        )
+    if not documents:
+        return jsonify({"error": "Добавьте хотя бы один PDF-файл."}), 400
+
+    try:
+        return jsonify(lookup_invoices(documents))
+    except ValueError as error:
+        app.logger.error("Invoice spreadsheet configuration/data error: %s", error)
+        return jsonify({"error": str(error)}), 503
+    except RuntimeError as error:
+        app.logger.error("Invoice spreadsheet lookup failed: %s", error)
+        return jsonify({"error": str(error)}), 502
+
+
+@app.route("/doc-name/phovo", methods=["POST"])
+def doc_name_phovo():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("pairs"), list):
+        return jsonify({"error": "Ожидается список ТЦ и городов."}), 400
+
+    period_start = str(payload.get("period_start", "")).strip()
+    if period_start:
+        try:
+            time.strptime(period_start, "%Y-%m-%d")
+        except ValueError:
+            return jsonify({"error": "Некорректная дата начала периода."}), 400
+
+    pairs = []
+    for pair in payload["pairs"]:
+        if not isinstance(pair, dict):
+            return jsonify({"error": "Некорректная пара ТЦ и города."}), 400
+        mall = str(pair.get("mall", "")).strip()
+        city = str(pair.get("city", "")).strip()
+        if not mall or not city:
+            return jsonify({"error": "Для поиска нужны ТЦ и город."}), 400
+        pairs.append({"mall": mall, "city": city})
+
+    try:
+        return jsonify(refresh_phovo(pairs, period_start))
+    except ValueError as error:
+        app.logger.error("Invoice spreadsheet configuration/data error: %s", error)
+        return jsonify({"error": str(error)}), 503
+    except RuntimeError as error:
+        app.logger.error("Invoice spreadsheet lookup failed: %s", error)
+        return jsonify({"error": str(error)}), 502
 
 
 @app.route("/login", methods=["GET", "POST"])
